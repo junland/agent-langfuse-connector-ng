@@ -4,6 +4,8 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -15,8 +17,8 @@ class ConnectorSourceTests(unittest.TestCase):
     def test_required_sources_exist(self) -> None:
         required = [
             connector.DEVIN_SOURCE / "export_devin.py",
-            connector.COMMON_SOURCE,
-            connector.PI_SOURCE / "src/langfuse.ts",
+            connector.LIBRARY / "otlp.py",
+            connector.PI_SOURCE,
         ]
         for path in required:
             self.assertTrue(path.is_file(), f"missing source: {path}")
@@ -38,16 +40,12 @@ class ConnectorSourceTests(unittest.TestCase):
         self.assertEqual(hits, [])
 
     def test_v4_ingestion_header_is_present(self) -> None:
-        for path in (
-            connector.PI_SOURCE / "src/langfuse.ts",
-            connector.COMMON_SOURCE,
-        ):
-            self.assertIn("x-langfuse-ingestion-version", path.read_text(encoding="utf-8"))
+        self.assertIn("x-langfuse-ingestion-version", (connector.LIBRARY / "otlp.py").read_text())
 
     def test_turn_numbering_is_present(self) -> None:
         groups = {
             "devin": [connector.DEVIN_SOURCE / "export_devin.py"],
-            "pi": list((connector.PI_SOURCE / "src").rglob("*.ts")),
+            "pi": [connector.LIBRARY / "pi/traces.py"],
         }
         for name, paths in groups.items():
             text = "\n".join(path.read_text(encoding="utf-8") for path in paths)
@@ -65,10 +63,16 @@ class ConnectorSourceTests(unittest.TestCase):
                          ["devin:", "pi:"])
         self.assertIn("repository:", result.stdout)
 
-    def test_devin_common_link_is_valid(self) -> None:
-        link = connector.DEVIN_SOURCE / "agent_langfuse_common.py"
-        self.assertTrue(link.is_symlink())
-        self.assertEqual(link.resolve(), connector.COMMON_SOURCE.resolve())
+    def test_installed_adapters_import_without_checkout_on_path(self) -> None:
+        with TemporaryDirectory() as directory, patch.object(connector, "HOME", Path(directory)), \
+                patch.object(connector, "PI_TARGET", Path(directory) / "pi"), \
+                patch("connector.shutil.which", return_value=None):
+            hook, *_ = connector.install_devin(False)
+            connector.install_pi(False)
+            subprocess.run([sys.executable, "-E", "-c", "import export_devin"],
+                           cwd=hook.parent, check=True)
+            subprocess.run([sys.executable, "-E", "export_pi.py", "--help"],
+                           cwd=connector.PI_TARGET, capture_output=True, check=True)
 
     def test_install_all_only_visits_supported_harnesses(self) -> None:
         result = subprocess.run(

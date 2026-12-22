@@ -26,8 +26,9 @@ RUN_ID = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 PYTHON_PACKAGE = ROOT / "packages" / "python"
 DEVIN_SOURCE = PYTHON_PACKAGE / "hooks" / "devin"
-COMMON_SOURCE = PYTHON_PACKAGE / "agent_langfuse_connector" / "common.py"
-PI_SOURCE = ROOT / "packages" / "typescript" / "pi"
+LIBRARY = PYTHON_PACKAGE / "agent_langfuse_connector"
+PI_SOURCE = PYTHON_PACKAGE / "export_pi.py"
+PI_TARGET = STATE_ROOT / "pi"
 
 EXCLUDED_PARTS = {".git", "node_modules", "__pycache__", ".DS_Store"}
 
@@ -76,6 +77,17 @@ def copy_tree(source: Path, target: Path, adapter: str, dry_run: bool) -> int:
         relative = path.relative_to(source)
         changed += int(copy_file(path, target / relative, adapter, dry_run))
     return changed
+
+
+def runtime_sources(adapter: str) -> list[Path]:
+    return [LIBRARY / name for name in ("__init__.py", "credentials.py", "otlp.py")] + sorted(
+        (LIBRARY / adapter).glob("*.py")
+    )
+
+
+def install_runtime(target: Path, adapter: str, dry_run: bool) -> None:
+    for source in runtime_sources(adapter):
+        copy_file(source, target / source.relative_to(PYTHON_PACKAGE), adapter, dry_run)
 
 
 def merge_devin_config(hook_path: Path, dry_run: bool) -> bool:
@@ -128,10 +140,13 @@ def remove_devin_config_hook(dry_run: bool) -> bool:
 
 def install_devin(dry_run: bool) -> list[Path]:
     if shutil.which("devin"):
-        print(f"  {'would install' if dry_run else 'install':<11} Devin plugin {DEVIN_SOURCE}")
+        plugin = STATE_ROOT / "plugins" / "langfuse-unified"
+        copy_tree(DEVIN_SOURCE, plugin, "devin", dry_run)
+        install_runtime(plugin, "devin", dry_run)
+        print(f"  {'would install' if dry_run else 'install':<11} Devin plugin {plugin}")
         if not dry_run:
             result = subprocess.run(
-                ["devin", "plugins", "install", "--local", "-y", str(DEVIN_SOURCE)],
+                ["devin", "plugins", "install", "--local", "-y", str(plugin)],
                 check=False,
                 text=True,
                 capture_output=True,
@@ -140,26 +155,22 @@ def install_devin(dry_run: bool) -> list[Path]:
             if result.returncode != 0:
                 raise RuntimeError((result.stderr or result.stdout)[-1000:])
         remove_devin_config_hook(dry_run)
-        return [DEVIN_SOURCE, HOME / ".config" / "devin" / "config.json"]
+        return [plugin, HOME / ".config" / "devin" / "config.json"]
 
     # Fallback for hosts without the Devin plugin CLI: install the files and
     # register the same Stop hook directly in config.json.
     target_root = HOME / ".config" / "devin" / "connector" / "hooks"
     hook = target_root / "export_devin.py"
-    common = target_root / "agent_langfuse_common.py"
     copy_file(DEVIN_SOURCE / "export_devin.py", hook, "devin", dry_run)
-    copy_file(COMMON_SOURCE, common, "devin", dry_run)
+    install_runtime(target_root, "devin", dry_run)
     merge_devin_config(hook, dry_run)
-    return [hook, common, HOME / ".config" / "devin" / "config.json"]
+    return [hook, target_root / LIBRARY.name, HOME / ".config" / "devin" / "config.json"]
 
 
 def install_pi(dry_run: bool) -> list[Path]:
-    target_root = HOME / ".pi" / "agent" / "npm" / "node_modules" / "pi-langfuse"
-    if not target_root.exists():
-        print(f"  skipped    Pi package target not found: {target_root}")
-        return []
-    copy_tree(PI_SOURCE, target_root, "pi", dry_run)
-    return [target_root]
+    copy_file(PI_SOURCE, PI_TARGET / PI_SOURCE.name, "pi", dry_run)
+    install_runtime(PI_TARGET, "pi", dry_run)
+    return [PI_TARGET]
 
 
 INSTALLERS = {
@@ -184,7 +195,7 @@ def record_state(adapter: str, targets: list[Path]) -> None:
 def command_plan(_: argparse.Namespace) -> int:
     print(f"repository: {ROOT}")
     print(f"devin:\n  {DEVIN_SOURCE} -> Devin plugin store (or config Stop hook)")
-    print(f"pi:\n  {PI_SOURCE} -> {HOME / '.pi/agent/npm/node_modules/pi-langfuse'}")
+    print(f"pi:\n  {PI_SOURCE} -> {PI_TARGET / PI_SOURCE.name}")
     return 0
 
 
@@ -232,18 +243,17 @@ def command_doctor(_: argparse.Namespace) -> int:
     checks.append(("devin plugin", devin_ok, devin_detail))
     checks.append(("devin manifest", devin_manifest.is_file(), "ok" if devin_manifest.is_file() else "missing"))
 
-    pi_target = HOME / ".pi" / "agent" / "npm" / "node_modules" / "pi-langfuse"
-    pi_ok = (pi_target / "src" / "langfuse.ts").is_file() and (
-        (pi_target / "src" / "langfuse.ts").read_bytes() == (PI_SOURCE / "src" / "langfuse.ts").read_bytes()
-    )
-    checks.append(("pi package", pi_ok, "ok" if pi_ok else "missing or different"))
+    for source in (PI_SOURCE, *runtime_sources("pi")):
+        target = PI_TARGET / source.relative_to(PYTHON_PACKAGE)
+        ok = target.is_file() and digest(source) == digest(target)
+        checks.append((f"pi {source.relative_to(PYTHON_PACKAGE)}", ok, "ok" if ok else "missing or different"))
 
     for label, ok, detail in checks:
         print(f"{'PASS' if ok else 'FAIL':4} {label}: {detail}")
         failures += int(not ok)
 
     legacy_hits = []
-    for path in list(ROOT.glob("packages/**/*.py")) + list(ROOT.glob("packages/**/*.ts")):
+    for path in ROOT.glob("packages/**/*.py"):
         if any(part in EXCLUDED_PARTS for part in path.parts):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -256,10 +266,9 @@ def command_doctor(_: argparse.Namespace) -> int:
     if not legacy_hits:
         print("PASS no legacy trace, session, or v1 observation endpoints in packages")
 
-    for path in (PI_SOURCE / "src/langfuse.ts", COMMON_SOURCE):
-        if "x-langfuse-ingestion-version" not in path.read_text(encoding="utf-8", errors="replace"):
-            print(f"FAIL missing v4 header in {path.relative_to(ROOT)}")
-            failures += 1
+    if "x-langfuse-ingestion-version" not in (LIBRARY / "otlp.py").read_text(encoding="utf-8"):
+        print("FAIL missing v4 header in OTLP transport")
+        failures += 1
     if not failures:
         print("PASS v4 ingestion headers present")
     print(f"\n{failures} failure(s)")

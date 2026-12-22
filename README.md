@@ -15,6 +15,7 @@ location, takes a backup, and records the installation state.
 python3 tools/connector.py plan
 python3 tools/connector.py install --all
 python3 tools/connector.py doctor
+python3 packages/python/export_pi.py /path/to/saved-session.jsonl --dry-run
 python3 tools/connector.py verify --harness pi --session-id <session-id>
 ```
 
@@ -28,7 +29,16 @@ Previously installed adapters for other harnesses are left untouched.
 | Agent | Source | Installer target |
 | --- | --- | --- |
 | Devin | `packages/python/hooks/devin` | native `langfuse-unified` plugin, or a Stop hook in an existing Devin config if the CLI is unavailable |
-| Pi | `packages/typescript/pi` | `~/.pi/agent/npm/node_modules/pi-langfuse` |
+| Pi | `packages/python/export_pi.py` | `~/.local/share/agent-langfuse-connector/pi/export_pi.py` |
+
+Pi export is explicit, not a live extension. Run the exporter on a JSONL file
+under `~/.pi/agent/sessions/`; omit `--dry-run` to send completed turns from
+the latest branch. Re-exporting uses the same trace and span IDs. It sends
+metadata, token usage, and tool names, not prompts, responses, or tool I/O.
+`--source-metadata` includes the saved working directory's **current** Git
+state, not its state at session time. Live-only events and slash commands are
+not available. Disable the previous Pi extension before exporting to avoid
+duplicate traces; the installer does not remove it.
 
 ## Documentation
 
@@ -41,9 +51,15 @@ Previously installed adapters for other harnesses are left untouched.
 ```text
 spec/                         current contract and verification records
 spec/history/                 earlier audit and implementation specifications
-packages/python/              Devin hook and shared Python primitives
-packages/typescript/pi/       Pi extension
-tools/                        installer, v2 read client, session verifier
+packages/python/hooks/devin/  native plugin manifest, Stop hook, and state handling
+packages/python/export_pi.py  standalone Pi exporter entry point
+packages/python/agent_langfuse_connector/
+  devin/                      SQLite main-chain reader, native usage, and trace builder
+  pi/                         JSONL branch reader, usage, Git metadata, traces, and CLI
+  credentials.py              per-harness credential lookup
+  otlp.py                     shared span encoding and v4 transport
+  observations.py             v2 read client and trace summaries
+tools/                        installer, doctor, and session verifier
 tests/                        repository and adapter conformance checks
 ```
 
@@ -54,8 +70,10 @@ tests/                        repository and adapter conformance checks
 - Reads: `GET /api/public/v2/observations`
 - Scores: supported `score-create` events only, if an adapter needs them
 
-Credentials remain in the macOS Keychain service `amp-langfuse` or the host's
-environment. They are not stored in this repository.
+Devin uses the macOS Keychain service `amp-langfuse`. Pi uses existing
+`~/.pi/agent/pi-langfuse/config.json` credentials, or `LANGFUSE_PUBLIC_KEY`
+and `LANGFUSE_SECRET_KEY` with optional `LANGFUSE_BASE_URL`. Dry runs do
+not read credentials or contact Langfuse.
 
 ## Checks
 
