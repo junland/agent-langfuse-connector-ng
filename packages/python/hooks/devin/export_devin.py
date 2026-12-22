@@ -1,17 +1,16 @@
-#!/usr/bin/env python3
 """Export the exact completed Devin CLI turn selected by its Stop hook."""
 
 from __future__ import annotations
 
 import fcntl
 import json
-import sqlite3
 import sys
 import traceback
 from pathlib import Path
-from typing import Any
 
-from agent_langfuse_common import emit_turn, model_fields, parse_time
+from agent_langfuse_connector.devin.session import read_session, usage_details
+from agent_langfuse_connector.devin.traces import emit_turn, model_fields
+from agent_langfuse_connector.otlp import parse_time
 
 DATA_DIR = Path.home() / ".local" / "share" / "agent-langfuse"
 STATE_PATH = DATA_DIR / "devin-state.json"
@@ -45,41 +44,11 @@ def main() -> None:
     if not session_id:
         raise RuntimeError("Devin hook input omitted session_id")
 
-    connection = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
-    connection.row_factory = sqlite3.Row
-    session = connection.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
-    if session is None:
-        raise RuntimeError(f"Devin session not found: {session_id}")
-    rows = connection.execute(
-        """
-        WITH RECURSIVE chain(node_id, parent_node_id, chat_message, depth) AS (
-          SELECT node_id, parent_node_id, chat_message, 0
-          FROM message_nodes WHERE session_id = ? AND node_id = ?
-          UNION ALL
-          SELECT parent.node_id, parent.parent_node_id, parent.chat_message, chain.depth + 1
-          FROM message_nodes parent JOIN chain ON parent.node_id = chain.parent_node_id
-          WHERE parent.session_id = ?
-        )
-        SELECT node_id, chat_message FROM chain ORDER BY depth DESC
-        """,
-        (session_id, session["main_chain_id"], session_id),
-    ).fetchall()
-    messages = []
-    for row in rows:
-        try:
-            message = json.loads(row["chat_message"])
-        except (TypeError, json.JSONDecodeError):
-            continue
-        messages.append(message)
-    user_indexes = [
-        index for index, message in enumerate(messages)
-        if message.get("role") == "user" and message.get("metadata", {}).get("is_user_input") is True
-    ]
-    if not user_indexes:
+    session, turns = read_session(DB_PATH, session_id)
+    if not turns:
         raise RuntimeError("No user-authored turn found on Devin's main chain")
-    start_index = user_indexes[-1]
-    user = messages[start_index]
-    assistants = [message for message in messages[start_index + 1:] if message.get("role") == "assistant"]
+    turn = turns[-1]
+    user, assistants = turn.user, turn.assistants
     if not assistants:
         raise RuntimeError("No assistant response found after Devin's latest user prompt")
     assistant = assistants[-1]
@@ -95,34 +64,8 @@ def main() -> None:
             continue
     raw_model = assistant_metadata.get("generation_model") or session["model"]
     model, model_base, effort, effort_source = model_fields(str(raw_model), str(display_model or ""))
-    # Sum metrics across every assistant message in this turn (a turn may span
-    # several model calls). Missing/None metric values count as 0.
-    def _metric(message: dict[str, Any], key: str) -> int:
-        metadata = message.get("metadata", {})
-        if not isinstance(metadata, dict):
-            return 0
-        metrics = metadata.get("metrics", {})
-        if not isinstance(metrics, dict):
-            return 0
-        value = metrics.get(key)
-        try:
-            return int(value) if value is not None else 0
-        except (TypeError, ValueError):
-            return 0
-
-    input_tokens = sum(_metric(message, "input_tokens") for message in assistants)
-    output_tokens = sum(_metric(message, "output_tokens") for message in assistants)
-    cache_read = sum(_metric(message, "cache_read_tokens") for message in assistants)
-    cache_creation = sum(_metric(message, "cache_creation_tokens") for message in assistants)
-    usage = {
-        "input": input_tokens,
-        "output": output_tokens,
-        "total": input_tokens + output_tokens + cache_read + cache_creation,
-        **({"cache_read_input_tokens": cache_read} if cache_read else {}),
-        **({"cache_creation_input_tokens": cache_creation} if cache_creation else {}),
-    }
-    turn_id = prompt_id or str(user.get("message_id") or user.get("uuid") or start_index)
-    turn_number = len(user_indexes)
+    turn_id = prompt_id or str(user.get("message_id") or user.get("uuid") or turn.start_index)
+    turn_number = len(turns)
     trace_id = emit_turn(
         harness="devin",
         session_id=session_id,
@@ -134,7 +77,7 @@ def main() -> None:
         model_source="devin-message",
         reasoning_effort=effort,
         reasoning_effort_source=f"devin-{effort_source}",
-        usage=usage,
+        usage=usage_details(assistants),
         start_time=parse_time(assistant_metadata.get("started_generation_at")),
         end_time=parse_time(assistant_metadata.get("created_at")),
         extra_metadata={
@@ -165,6 +108,6 @@ if __name__ == "__main__":
             key = f"{check.get('session_id', '')}:{check.get('prompt_id', '')}"
             if key not in read_state():
                 main()
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - hook errors must not interrupt the host
             log(f"ERROR {type(error).__name__}: {error}\n{traceback.format_exc()}")
     print("{}")

@@ -3,7 +3,8 @@
 Date: 2026-10-21
 Repository: `/Users/yo_macbook/Documents/dev/agent-langfuse-connector`
 
-All Langfuse totals below were read through
+These historical results predate Pi's migration from a live extension to a
+Python saved-session exporter. All Langfuse totals below were read through
 `tools/verify_agent_session.py` and the v2 observations API.
 
 | Adapter | Session | Native turn totals | Langfuse v2 total | Traces | Tools |
@@ -23,11 +24,7 @@ PASS v4 ingestion headers present
 0 failure(s)
 ```
 
-`make check` passes:
-
-- Python compile for packages, tools, and tests
-- Bun build for Pi
-- 7 connector unit tests
+Today `make check` compiles Python sources and runs the offline test suite.
 
 ## Notes
 

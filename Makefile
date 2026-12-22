@@ -1,21 +1,18 @@
 PYTHON ?= python3
 REPO := $(CURDIR)
 
-.PHONY: check py-compile ts-check test lint install doctor plan verify clean
+.PHONY: check py-compile test lint install doctor plan verify clean
 
-check: py-compile ts-check test
+check: py-compile test
 
 py-compile:
 	find packages tools tests -name '*.py' -not -path '*/__pycache__/*' -print0 | xargs -0 -n1 $(PYTHON) -m py_compile
-
-ts-check:
-	cd packages/typescript/pi && bun build index.ts --target bun --external @earendil-works/pi-coding-agent --external '@langfuse/*' --external '@opentelemetry/*' --outfile /tmp/connector-pi-check.js
 
 test:
 	$(PYTHON) -m unittest discover -s tests -v
 
 lint:
-	$(PYTHON) -m ruff check tools tests
+	$(PYTHON) -m ruff check packages tools tests
 
 plan:
 	$(PYTHON) tools/connector.py plan

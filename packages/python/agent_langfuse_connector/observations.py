@@ -13,31 +13,19 @@ from __future__ import annotations
 
 import base64
 import json
-import subprocess
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import UTC, datetime, timedelta
 
-KEYCHAIN_SERVICE = "amp-langfuse"
 OBSERVATION_FIELDS = "core,basic,usage,trace_context,metadata"
 
 
-def keychain(account: str) -> str:
-    return subprocess.check_output(
-        ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"],
-        text=True,
-        stderr=subprocess.DEVNULL,
-    ).strip()
-
-
 class LangfuseV2:
-    def __init__(self) -> None:
-        self.base = keychain("base-url").rstrip("/")
-        token = base64.b64encode(
-            f'{keychain("public-key")}:{keychain("secret-key")}'.encode()
-        ).decode()
+    def __init__(self, auth: tuple[str, str, str]) -> None:
+        public, secret, self.base = auth
+        token = base64.b64encode(f"{public}:{secret}".encode()).decode()
         self.auth = "Basic " + token
 
     def get(self, path: str, **params):
