@@ -6,17 +6,17 @@ Local Langfuse connectors for the Devin and Pi agent harnesses.
 
 The repository keeps the host-specific adapters in one place, with shared
 semantics documented in `spec/` and enforced by conformance tests and the v2
-verifier. `tools/connector.py` installs adapter sources, takes a backup, and
+verifier. `src/connector` installs adapter sources, takes a backup, and
 records the installation state.
 
 ## Quick start
 
 ```sh
-python3 tools/connector.py plan
-python3 tools/connector.py install --all
-python3 tools/connector.py doctor
+python3 src/connector plan
+python3 src/connector install --all
+python3 src/connector doctor
 node src/pi-adapter/index.ts /path/to/saved-session.jsonl --dry-run
-python3 tools/connector.py verify --harness pi --session-id <session-id>
+python3 src/connector verify --harness pi --session-id <session-id>
 ```
 
 `install` is idempotent. Use `--dry-run` to preview it, or
@@ -29,7 +29,7 @@ Previously installed adapters for other harnesses are left untouched.
 | Agent | Source | Installer target |
 | --- | --- | --- |
 | Devin | `src/devin-adapter/` | native `langfuse-unified` plugin, or a Stop hook in an existing Devin config if the CLI is unavailable |
-| Pi | `src/pi-adapter/` | opt-in extension and saved-session CLI under `~/.local/share/agent-langfuse-connector/pi/index.ts` |
+| Pi | `src/pi-adapter/` | opt-in extension and saved-session CLI under `~/.local/share/agent-langfuse-connector/pi/` |
 
 The Pi TypeScript extension is **opt-in** and requires a Pi version supporting
 `agent_settled` (tested against the 1.11.0 API). To try it:
@@ -44,11 +44,11 @@ switching branches via `/tree`. Transient upload errors are reported and
 retried on the next settled event in that session; permanently malformed turns
 are skipped without blocking later turns.
 
-Alternatively, run the same installed TypeScript file directly with Node.js 24
-on a JSONL file under `~/.pi/agent/sessions/`; omit `--dry-run` to send
-completed turns from the latest branch. Do not run both live and manual export
-for the same turns concurrently. Both use the same trace and span IDs, and send
-metadata, token usage, and tool names, not prompts, responses, or tool I/O.
+Alternatively, run the installed `index.ts` directly with Node.js 24 on a JSONL
+file under `~/.pi/agent/sessions/`; omit `--dry-run` to send completed turns
+from the latest branch. Do not run both live and manual export for the same
+turns concurrently. Both use the same trace and span IDs, and send metadata,
+token usage, and tool names, not prompts, responses, or tool I/O.
 `--source-metadata` on the CLI includes the saved working directory's
 **current** Git state, not its state at session time. Disable any previous Pi
 extension to avoid duplicates; the installer does not remove it.
@@ -62,11 +62,12 @@ extension to avoid duplicates; the installer does not remove it.
 ## Layout
 
 ```text
-src/devin-adapter/            native plugin manifest and self-contained Python Stop hook
-src/pi-adapter/               TypeScript extension, saved-session CLI, and conformance tests
+src/
+  connector/                  installer, backup/copy helpers, doctor, and v2 verifier
+  devin-adapter/              plugin manifest, Stop hook (main.py), SQLite session, traces, OTLP
+  pi-adapter/                 TypeScript extension (index.ts), session, traces, CLI, and tests
 spec/                         contract, shared conformance fixtures, verification
 spec/history/                 earlier audit and implementation specifications
-tools/                        installer, doctor, and v2 session verifier
 tests/                        repository, installer, Devin, and verifier checks
 ```
 

@@ -9,26 +9,26 @@ check: py-compile test
 	npm test
 
 py-compile:
-	$(PYTHON) -m compileall -q src tools tests
+	$(PYTHON) -m compileall -q src tests
 
 test:
 	$(PYTHON) -m unittest discover -s tests -v
 
 lint:
-	$(PYTHON) -m ruff check src tools tests
+	$(PYTHON) -m ruff check src tests
 
 plan:
-	$(PYTHON) tools/connector.py plan
+	$(PYTHON) src/connector plan
 
 install:
-	$(PYTHON) tools/connector.py install --all
+	$(PYTHON) src/connector install --all
 
 doctor:
-	$(PYTHON) tools/connector.py doctor
+	$(PYTHON) src/connector doctor
 
 verify:
 	@test -n "$(HARNESS)" -a -n "$(SESSION)" || (echo "usage: make verify HARNESS=pi SESSION=<id>" && exit 2)
-	$(PYTHON) tools/connector.py verify --harness "$(HARNESS)" --session-id "$(SESSION)"
+	$(PYTHON) src/connector verify --harness "$(HARNESS)" --session-id "$(SESSION)"
 
 clean:
 	find . -name '__pycache__' -type d -prune -exec rm -rf '{}' +

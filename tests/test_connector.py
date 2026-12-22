@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "src"))
 
 import connector
 
@@ -16,10 +16,16 @@ import connector
 class ConnectorSourceTests(unittest.TestCase):
     def test_required_sources_exist(self) -> None:
         required = [
-            connector.DEVIN_SOURCE / "export_devin.py",
+            connector.DEVIN_SOURCE / "main.py",
+            connector.DEVIN_SOURCE / "otlp.py",
+            connector.DEVIN_SOURCE / "session.py",
+            connector.DEVIN_SOURCE / "traces.py",
             connector.DEVIN_SOURCE / ".devin-plugin" / "plugin.json",
-            connector.PI_SOURCE,
-            ROOT / "tools" / "verify_agent_session.py",
+            connector.PI_SOURCE / "index.ts",
+            connector.PI_SOURCE / "session.ts",
+            connector.PI_SOURCE / "traces.ts",
+            connector.PI_SOURCE / "cli.ts",
+            ROOT / "src" / "connector" / "verify.py",
         ]
         for path in required:
             self.assertTrue(path.is_file(), f"missing source: {path}")
@@ -31,24 +37,23 @@ class ConnectorSourceTests(unittest.TestCase):
             "/api/public/observations",
         )
         hits: list[str] = []
-        for directory in ("src", "tools"):
-            for path in (ROOT / directory).rglob("*"):
-                if not path.is_file() or path.suffix not in {".py", ".ts"} or path.name == "connector.py":
-                    continue
-                if any(part in {".git", "node_modules", "__pycache__", ".venv"} for part in path.parts):
-                    continue
-                text = path.read_text(encoding="utf-8", errors="replace")
-                hits.extend(f"{path.relative_to(ROOT)}: {marker}" for marker in markers if marker in text)
+        for path in (ROOT / "src").rglob("*"):
+            if not path.is_file() or path.suffix not in {".py", ".ts"} or path.name == "doctor.py":
+                continue
+            if any(part in {".git", "node_modules", "__pycache__", ".venv"} for part in path.parts):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            hits.extend(f"{path.relative_to(ROOT)}: {marker}" for marker in markers if marker in text)
         self.assertEqual(hits, [])
 
     def test_v4_ingestion_header_is_present(self) -> None:
-        for path in (connector.DEVIN_SOURCE / "export_devin.py", connector.PI_SOURCE):
+        for path in (connector.DEVIN_SOURCE / "otlp.py", connector.PI_SOURCE / "traces.ts"):
             self.assertIn("x-langfuse-ingestion-version", path.read_text(encoding="utf-8"))
 
     def test_turn_numbering_is_present(self) -> None:
         groups = {
-            "devin": [connector.DEVIN_SOURCE / "export_devin.py"],
-            "pi": [connector.PI_SOURCE],
+            "devin": [connector.DEVIN_SOURCE / "main.py", connector.DEVIN_SOURCE / "traces.py"],
+            "pi": [connector.PI_SOURCE / "traces.ts"],
         }
         for name, paths in groups.items():
             text = "\n".join(path.read_text(encoding="utf-8") for path in paths)
@@ -57,7 +62,7 @@ class ConnectorSourceTests(unittest.TestCase):
 
     def test_plan_is_read_only_and_lists_all_adapters(self) -> None:
         result = subprocess.run(
-            [sys.executable, str(ROOT / "tools" / "connector.py"), "plan"],
+            [sys.executable, str(ROOT / "src" / "connector"), "plan"],
             text=True,
             capture_output=True,
             check=True,
@@ -67,16 +72,17 @@ class ConnectorSourceTests(unittest.TestCase):
         self.assertIn("repository:", result.stdout)
 
     def test_installed_adapters_import_without_checkout_on_path(self) -> None:
-        with TemporaryDirectory() as directory, patch.object(connector, "HOME", Path(directory)), \
-                patch.object(connector, "BACKUP_ROOT", Path(directory) / "backups"), \
-                patch.object(connector, "PI_TARGET", Path(directory) / "pi"), \
-                patch("connector.shutil.which", return_value=None):
+        with TemporaryDirectory() as directory, \
+                patch.object(connector.paths, "HOME", Path(directory)), \
+                patch.object(connector.paths, "BACKUP_ROOT", Path(directory) / "backups"), \
+                patch.object(connector.paths, "PI_TARGET", Path(directory) / "pi"), \
+                patch("connector.install.shutil.which", return_value=None):
             hook, *_ = connector.install_devin(False)
             connector.install_pi(False)
-            subprocess.run([sys.executable, "-E", "-c", "import export_devin"],
+            subprocess.run([sys.executable, "-E", "-c", "import main"],
                            cwd=hook.parent, check=True)
             subprocess.run(["node", "index.ts", "--help"],
-                           cwd=connector.PI_TARGET, capture_output=True, check=True)
+                           cwd=connector.paths.PI_TARGET, capture_output=True, check=True)
 
     def test_copy_file_replaces_symlink_without_modifying_link_target(self) -> None:
         with TemporaryDirectory() as directory:
@@ -87,8 +93,8 @@ class ConnectorSourceTests(unittest.TestCase):
             victim.write_text("original user content\n", encoding="utf-8")
             target = base / "installed.py"
             target.symlink_to(victim)
-            with patch.object(connector, "HOME", base), \
-                    patch.object(connector, "BACKUP_ROOT", base / "backups"):
+            with patch.object(connector.paths, "HOME", base), \
+                    patch.object(connector.paths, "BACKUP_ROOT", base / "backups"):
                 connector.copy_file(source, target, "devin", False)
             self.assertFalse(target.is_symlink())
             self.assertEqual(target.read_text(encoding="utf-8"), "new content\n")
@@ -103,8 +109,8 @@ class ConnectorSourceTests(unittest.TestCase):
             second.parent.mkdir(parents=True)
             first.write_text("first\n", encoding="utf-8")
             second.write_text("second\n", encoding="utf-8")
-            with patch.object(connector, "HOME", base), \
-                    patch.object(connector, "BACKUP_ROOT", base / "backups"):
+            with patch.object(connector.paths, "HOME", base), \
+                    patch.object(connector.paths, "BACKUP_ROOT", base / "backups"):
                 b1 = connector.backup(first, "devin")
                 b2 = connector.backup(second, "devin")
             assert b1 is not None and b2 is not None
@@ -114,7 +120,7 @@ class ConnectorSourceTests(unittest.TestCase):
 
     def test_install_all_only_visits_supported_harnesses(self) -> None:
         result = subprocess.run(
-            [sys.executable, str(ROOT / "tools/connector.py"), "install", "--all", "--dry-run"],
+            [sys.executable, str(ROOT / "src" / "connector"), "install", "--all", "--dry-run"],
             text=True, capture_output=True, check=True,
         )
         self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("[")],

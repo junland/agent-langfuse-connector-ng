@@ -9,10 +9,14 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src" / "devin-adapter"))
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "src"))
 
-import export_devin as devin
-import verify_agent_session as verifier
+import main as devin_hook
+import otlp as devin_otlp
+import session as devin_session
+
+from connector import cli as connector_cli
+from connector import verify as verifier
 
 
 class SavedSessionTests(unittest.TestCase):
@@ -96,25 +100,25 @@ class SavedSessionTests(unittest.TestCase):
             connection.commit()
             connection.close()
 
-            _, [turn] = devin.read_session(db, "s")
+            _, [turn] = devin_session.read_session(db, "s")
             self.assertEqual(len(turn.assistants), 1)
-            self.assertEqual(devin.usage_details(turn.assistants)["total"], 17)
+            self.assertEqual(devin_session.usage_details(turn.assistants)["total"], 17)
             self.assertEqual(
-                devin.ns(datetime.fromisoformat("2026-01-01T00:00:02.123+00:00")),
+                devin_otlp.ns(datetime.fromisoformat("2026-01-01T00:00:02.123+00:00")),
                 "1767225602123000000",
             )
 
             emitted: list[str] = []
-            with patch.object(devin, "DB_PATH", db), \
-                    patch.object(devin, "DATA_DIR", base), \
-                    patch.object(devin, "STATE_PATH", base / "state.json"), \
-                    patch.object(devin, "LOG_PATH", base / "devin.log"), \
-                    patch.object(devin, "emit_turn", side_effect=lambda **kw: emitted.append(kw["turn_id"]) or "trace-1"):
-                devin.main({"session_id": "s"})
-                devin.main({"session_id": "s"})
+            with patch.object(devin_hook, "DB_PATH", db), \
+                    patch.object(devin_hook, "DATA_DIR", base), \
+                    patch.object(devin_hook, "STATE_PATH", base / "state.json"), \
+                    patch.object(devin_hook, "LOG_PATH", base / "devin.log"), \
+                    patch.object(devin_hook, "emit_turn", side_effect=lambda **kw: emitted.append(kw["turn_id"]) or "trace-1"):
+                devin_hook.main({"session_id": "s"})
+                devin_hook.main({"session_id": "s"})
             self.assertEqual(emitted, ["msg-1"])
 
-    def test_verifier_exits_nonzero_on_mismatch(self) -> None:
+    def test_verifier_returns_nonzero_on_mismatch(self) -> None:
         fake_rows = [
             {
                 "traceId": "t1",
@@ -126,12 +130,10 @@ class SavedSessionTests(unittest.TestCase):
             }
         ]
         with patch.object(verifier, "parse_devin", return_value=[{"turn": 1, "total": 17, "path": "db", "assistants": 1}]), \
-                patch.object(verifier, "credentials", return_value=("pk", "sk", "https://example.com")), \
-                patch.object(verifier.LangfuseV2, "observations", return_value=fake_rows), \
-                patch.object(sys, "argv", ["verify_agent_session.py", "--harness", "devin", "--session-id", "s"]):
-            with self.assertRaises(SystemExit) as ctx:
-                verifier.main()
-            self.assertEqual(ctx.exception.code, 1)
+                patch.object(verifier, "devin_credentials", return_value=("pk", "sk", "https://example.com")), \
+                patch.object(verifier.LangfuseV2, "observations", return_value=fake_rows):
+            rc = connector_cli.main(["verify", "--harness", "devin", "--session-id", "s"])
+            self.assertEqual(rc, 1)
 
 
 if __name__ == "__main__":
