@@ -5,7 +5,7 @@
       "hooks": [
         {
           "type": "command",
-          "command": "python3 ${DEVIN_PLUGIN_ROOT}/export_devin.py",
+          "command": "python3 ${DEVIN_PLUGIN_ROOT}/main.py",
           "timeout": 20
         }
       ]
