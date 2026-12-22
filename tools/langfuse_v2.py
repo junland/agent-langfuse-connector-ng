@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 KEYCHAIN_SERVICE = "amp-langfuse"
 OBSERVATION_FIELDS = "core,basic,usage,trace_context,metadata"
@@ -76,8 +76,8 @@ class LangfuseV2:
     @staticmethod
     def _time_params(from_time: datetime, to_time: datetime) -> dict[str, str]:
         return {
-            "fromStartTime": from_time.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "toStartTime": to_time.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "fromStartTime": from_time.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+            "toStartTime": to_time.astimezone(UTC).isoformat().replace("+00:00", "Z"),
         }
 
     def observations(
@@ -172,5 +172,5 @@ def group_traces(rows: list[dict]) -> list[dict]:
 
 
 def default_window(days: int = 365) -> tuple[datetime, datetime]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     return now - timedelta(days=days), now + timedelta(days=1)
