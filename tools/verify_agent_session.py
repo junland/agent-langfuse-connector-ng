@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import pathlib
 import sqlite3
 import subprocess
-import sys
 from datetime import datetime
 
 from langfuse_v2 import LangfuseV2, default_window, group_traces
@@ -197,6 +195,7 @@ def parse_amp(session_id: str) -> list[dict]:
     amp = HOME / ".amp" / "bin" / "amp"
     result = subprocess.run(
         [str(amp), "threads", "export", session_id],
+        check=False,
         text=True,
         capture_output=True,
         timeout=120,
@@ -252,7 +251,7 @@ def parse_native(harness: str, session_id: str) -> list[dict]:
 def parse_time(value: str | None):
     if not value:
         return None
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return datetime.fromisoformat(value)
 
 
 def main() -> None:

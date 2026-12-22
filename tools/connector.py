@@ -14,7 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 HOME = Path.home()
@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STATE_ROOT = HOME / ".local" / "share" / "agent-langfuse-connector"
 BACKUP_ROOT = STATE_ROOT / "backups"
 STATE_PATH = STATE_ROOT / "install-state.json"
-RUN_ID = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+RUN_ID = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 PYTHON_PACKAGE = ROOT / "packages" / "python"
 DROID_SOURCE = PYTHON_PACKAGE / "hooks" / "droid"
@@ -200,6 +200,7 @@ def install_devin(dry_run: bool) -> list[Path]:
         if not dry_run:
             result = subprocess.run(
                 ["devin", "plugins", "install", "--local", "-y", str(DEVIN_SOURCE)],
+                check=False,
                 text=True,
                 capture_output=True,
                 timeout=120,
@@ -288,7 +289,7 @@ def record_state(adapter: str, targets: list[Path]) -> None:
     except (OSError, json.JSONDecodeError):
         state = {}
     state[adapter] = {
-        "installed_at": datetime.now(timezone.utc).isoformat(),
+        "installed_at": datetime.now(UTC).isoformat(),
         "targets": [str(target) for target in targets],
     }
     STATE_PATH.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -328,7 +329,7 @@ def command_install(args: argparse.Namespace) -> int:
             targets = INSTALLERS[name](args.dry_run)
             if not args.dry_run:
                 record_state(name, targets)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             failures += 1
             print(f"  FAILED     {type(error).__name__}: {error}", file=sys.stderr)
     if failures:
@@ -373,7 +374,7 @@ def command_doctor(_: argparse.Namespace) -> int:
     if shutil.which("devin"):
         result = subprocess.run(
             ["devin", "plugins", "list"],
-            text=True, capture_output=True, timeout=30,
+            check=False, text=True, capture_output=True, timeout=30,
         )
         devin_ok = result.returncode == 0 and "langfuse-unified" in result.stdout
         devin_detail = "plugin registered" if devin_ok else (result.stderr or result.stdout)[-300:]

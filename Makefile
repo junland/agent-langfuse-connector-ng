@@ -1,7 +1,7 @@
 PYTHON ?= python3
 REPO := $(CURDIR)
 
-.PHONY: check py-compile ts-check test install doctor plan verify clean
+.PHONY: check py-compile ts-check test lint install doctor plan verify clean
 
 check: py-compile ts-check test
 
@@ -16,6 +16,9 @@ ts-check:
 
 test:
 	$(PYTHON) -m unittest discover -s tests -v
+
+lint:
+	$(PYTHON) -m ruff check tools tests
 
 plan:
 	$(PYTHON) tools/connector.py plan
