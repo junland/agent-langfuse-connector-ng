@@ -4,7 +4,6 @@ __pycache__/
 .pytest_cache/
 node_modules/
 dist/
-!packages/typescript/codex/plugins/tracing/dist/
 *.log
 .env
 .env.*

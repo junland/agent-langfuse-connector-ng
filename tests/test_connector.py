@@ -14,14 +14,9 @@ import connector
 class ConnectorSourceTests(unittest.TestCase):
     def test_required_sources_exist(self) -> None:
         required = [
-            connector.CLAUDE_SOURCE / "langfuse_hook.py",
-            connector.DROID_SOURCE / "langfuse_hook.py",
             connector.DEVIN_SOURCE / "export_devin.py",
             connector.COMMON_SOURCE,
-            connector.AMP_SOURCE,
-            connector.CODEX_SOURCE / "dist/index.mjs",
             connector.PI_SOURCE / "src/langfuse.ts",
-            connector.OMP_SOURCE / "src/langfuse.ts",
         ]
         for path in required:
             self.assertTrue(path.is_file(), f"missing source: {path}")
@@ -44,22 +39,15 @@ class ConnectorSourceTests(unittest.TestCase):
 
     def test_v4_ingestion_header_is_present(self) -> None:
         for path in (
-            connector.AMP_SOURCE,
             connector.PI_SOURCE / "src/langfuse.ts",
-            connector.OMP_SOURCE / "src/langfuse.ts",
             connector.COMMON_SOURCE,
         ):
             self.assertIn("x-langfuse-ingestion-version", path.read_text(encoding="utf-8"))
 
     def test_turn_numbering_is_present(self) -> None:
         groups = {
-            "claude": [connector.CLAUDE_SOURCE / "langfuse_hook.py"],
-            "droid": [connector.DROID_SOURCE / "langfuse_hook.py"],
             "devin": [connector.DEVIN_SOURCE / "export_devin.py"],
-            "amp": [connector.AMP_SOURCE],
-            "codex": [connector.CODEX_SOURCE / "src/trace.ts"],
             "pi": list((connector.PI_SOURCE / "src").rglob("*.ts")),
-            "omp": list((connector.OMP_SOURCE / "src").rglob("*.ts")),
         }
         for name, paths in groups.items():
             text = "\n".join(path.read_text(encoding="utf-8") for path in paths)
@@ -73,8 +61,8 @@ class ConnectorSourceTests(unittest.TestCase):
             capture_output=True,
             check=True,
         )
-        for name in connector.ADAPTERS:
-            self.assertIn(f"{name}:", result.stdout)
+        self.assertEqual([line for line in result.stdout.splitlines() if line.endswith(":")],
+                         ["devin:", "pi:"])
         self.assertIn("repository:", result.stdout)
 
     def test_devin_common_link_is_valid(self) -> None:
@@ -82,10 +70,13 @@ class ConnectorSourceTests(unittest.TestCase):
         self.assertTrue(link.is_symlink())
         self.assertEqual(link.resolve(), connector.COMMON_SOURCE.resolve())
 
-    def test_amp_readme_is_not_a_managed_target(self) -> None:
-        # The Amp personal plugin repository owns README.md; the connector only
-        # manages langfuse.ts.
-        self.assertEqual(connector.AMP_SOURCE.name, "langfuse.ts")
+    def test_install_all_only_visits_supported_harnesses(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools/connector.py"), "install", "--all", "--dry-run"],
+            text=True, capture_output=True, check=True,
+        )
+        self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("[")],
+                         ["[devin]", "[pi]"])
 
 
 if __name__ == "__main__":

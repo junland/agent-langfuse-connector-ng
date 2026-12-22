@@ -2,8 +2,7 @@
 
 [![CI](https://github.com/kuatroka/agent-langfuse-connector/actions/workflows/ci.yml/badge.svg)](https://github.com/kuatroka/agent-langfuse-connector/actions/workflows/ci.yml)
 
-Source of truth for the local Langfuse connectors used by Claude Code, Factory Droid,
-Devin, Amp, Codex, Pi, and OMP.
+Local Langfuse connectors for the Devin and Pi agent harnesses.
 
 The repository keeps the host-specific adapters in one place, with shared
 semantics documented in `spec/` and enforced by the v2 verifier and static
@@ -20,40 +19,30 @@ python3 tools/connector.py verify --harness pi --session-id <session-id>
 ```
 
 `install` is idempotent. Use `--dry-run` to preview it, or
-`--only claude droid` to update selected adapters. Backups and the install
+`--only devin` or `--only pi` to update one adapter. Backups and the install
 state live under `~/.local/share/agent-langfuse-connector/`.
+Previously installed adapters for other harnesses are left untouched.
 
 ## Adapters
 
 | Agent | Source | Installer target |
 | --- | --- | --- |
-| Claude Code | `packages/python/hooks/claude` | `~/.claude/hooks/langfuse_hook.py` |
-| Factory Droid | `packages/python/hooks/droid` | local marketplace and plugin cache |
-| Devin | `packages/python/hooks/devin` | native `langfuse-unified` plugin |
-| Amp | `packages/typescript/amp` | Amp user plugin repository |
-| Codex | `packages/typescript/codex` | active Codex plugin cache |
+| Devin | `packages/python/hooks/devin` | native `langfuse-unified` plugin, or a Stop hook in an existing Devin config if the CLI is unavailable |
 | Pi | `packages/typescript/pi` | `~/.pi/agent/npm/node_modules/pi-langfuse` |
-| OMP | `packages/typescript/omp` | staged under `~/.omp/plugins`, linked into node_modules |
 
 ## Documentation
 
-- `spec/PLAN.md` describes the consolidation design and delivery phases.
 - `spec/VERIFICATION.md` records the live per-adapter totals.
 - `spec/CONTRACT.md` defines the trace and metadata contract.
-- `spec/TOKEN-ACCOUNTING-SPEC.md` records token placement decisions.
-- `spec/LANGFUSE-V4-MIGRATION.md` records the v4 API cutover.
-- `spec/history/` contains the earlier audit and implementation specs.
+- `spec/history/` archives the original multi-harness plans, audits, and migration records.
 
 ## Layout
 
 ```text
-spec/                         current contracts, plan, and verification
+spec/                         current contract and verification records
 spec/history/                 earlier audit and implementation specifications
-packages/python/              Claude, Droid, Devin, shared Python primitives
-packages/typescript/amp/      Amp user plugin
-packages/typescript/codex/    Codex plugin source and built artifact
+packages/python/              Devin hook and shared Python primitives
 packages/typescript/pi/       Pi extension
-packages/typescript/omp/      OMP extension (staged under ~/.omp, linked from the plugin directory)
 tools/                        installer, v2 read client, session verifier
 tests/                        repository and adapter conformance checks
 ```

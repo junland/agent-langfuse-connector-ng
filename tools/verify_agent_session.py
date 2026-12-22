@@ -6,7 +6,6 @@ import argparse
 import json
 import pathlib
 import sqlite3
-import subprocess
 from datetime import datetime
 
 from langfuse_v2 import LangfuseV2, default_window, group_traces
@@ -14,12 +13,7 @@ from langfuse_v2 import LangfuseV2, default_window, group_traces
 HOME = pathlib.Path.home()
 EXPECTED_NAMES = {
     "pi": "Pi - Turn {n}",
-    "omp": "OMP - Turn {n}",
-    "codex": "Codex - Turn {n}",
     "devin": "Devin - Turn {n}",
-    "claude": "Claude Code - Turn {n}",
-    "droid": "Factory Droid - Turn {n}",
-    "amp": "Amp - Turn {n}",
 }
 
 
@@ -38,7 +32,8 @@ def usage_total(usage: dict) -> int:
     ))
 
 
-def parse_pi_like(session_id: str, root: pathlib.Path) -> list[dict]:
+def parse_pi(session_id: str) -> list[dict]:
+    root = HOME / ".pi/agent/sessions"
     matches = sorted(root.rglob(f"*{session_id}*.jsonl"))
     if not matches:
         raise SystemExit(f"native session not found under {root}")
@@ -66,38 +61,6 @@ def parse_pi_like(session_id: str, root: pathlib.Path) -> list[dict]:
             current["total"] += usage_total(message.get("usage") or {})
             current["assistants"] += 1
     return [{"turn": t["turn"], "total": t["total"], "path": str(path), "assistants": t["assistants"]} for t in turns]
-
-
-def parse_codex(session_id: str) -> list[dict]:
-    matches = sorted((HOME / ".codex/sessions").rglob(f"*{session_id}*.jsonl"))
-    if not matches:
-        raise SystemExit(f"Codex rollout not found for {session_id}")
-    path = matches[-1]
-    turns: dict[str, dict] = {}
-    order: list[str] = []
-    active_turn = None
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        payload = entry.get("payload") or {}
-        if entry.get("type") == "turn_context" or payload.get("type") in ("task_started", "turn_context"):
-            turn_id = payload.get("turn_id") or payload.get("root_turn_id")
-            if turn_id:
-                active_turn = turn_id
-                if turn_id not in turns:
-                    turns[turn_id] = {"turn": len(order) + 1, "total": 0, "assistants": 0}
-                    order.append(turn_id)
-        if payload.get("type") == "token_count" and active_turn:
-            last = (payload.get("info") or {}).get("last_token_usage") or {}
-            total = last.get("total_tokens")
-            if total is None:
-                total = int(last.get("input_tokens") or 0) + int(last.get("output_tokens") or 0)
-            turns[active_turn]["total"] += int(total or 0)
-            turns[active_turn]["assistants"] += 1
-    return [{"turn": turns[turn_id]["turn"], "total": turns[turn_id]["total"],
-             "path": str(path), "assistants": turns[turn_id]["assistants"]} for turn_id in order]
 
 
 def parse_devin(session_id: str) -> list[dict]:
@@ -143,111 +106,6 @@ def parse_devin(session_id: str) -> list[dict]:
     return [{"turn": t["turn"], "total": t["total"], "path": str(db), "assistants": t["assistants"]} for t in turns]
 
 
-def parse_claude(session_id: str) -> list[dict]:
-    matches = sorted((HOME / ".claude").rglob(f"*{session_id}*.jsonl"))
-    if not matches:
-        raise SystemExit(f"Claude transcript not found for {session_id}")
-    path = matches[-1]
-    turns: list[dict] = []
-    current = None
-    seen_assistant_ids: set[str] = set()
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        role = entry.get("type")
-        if role == "user":
-            content = (entry.get("message") or {}).get("content")
-            if isinstance(content, list) and any(
-                isinstance(item, dict) and item.get("type") == "tool_result"
-                for item in content
-            ):
-                continue
-            current = {"turn": len(turns) + 1, "total": 0, "assistants": 0}
-            turns.append(current)
-            continue
-        if role != "assistant" or current is None:
-            continue
-        message = entry.get("message") or {}
-        message_id = message.get("id")
-        if message_id:
-            if message_id in seen_assistant_ids:
-                continue
-            seen_assistant_ids.add(message_id)
-        current["total"] += usage_total(message.get("usage") or {})
-        current["assistants"] += 1
-    return [{"turn": t["turn"], "total": t["total"], "path": str(path), "assistants": t["assistants"]} for t in turns]
-
-
-def parse_droid(session_id: str) -> list[dict]:
-    matches = list((HOME / ".factory" / "sessions").glob(f"*/{session_id}.settings.json"))
-    if not matches:
-        raise SystemExit(f"Droid session settings not found for {session_id}")
-    settings = json.loads(matches[0].read_text(encoding="utf-8"))
-    usage = settings.get("tokenUsage") or {}
-    total = sum(int(usage.get(key) or 0) for key in (
-        "inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens",
-    ))
-    return [{"turn": 1, "total": total, "path": str(matches[0]), "assistants": 0}]
-
-def parse_amp(session_id: str) -> list[dict]:
-    amp = HOME / ".amp" / "bin" / "amp"
-    result = subprocess.run(
-        [str(amp), "threads", "export", session_id],
-        check=False,
-        text=True,
-        capture_output=True,
-        timeout=120,
-    )
-    if result.returncode != 0:
-        raise SystemExit(f"amp threads export failed: {result.stderr[-500:]}")
-    thread = json.loads(result.stdout)
-    turns: list[dict] = []
-    current = None
-    for message in thread.get("messages") or []:
-        if message.get("role") == "user":
-            blocks = message.get("content") or []
-            has_prompt_text = any(
-                isinstance(block, dict) and isinstance(block.get("text"), str)
-                for block in blocks
-            )
-            has_tool_result = any(
-                isinstance(block, dict)
-                and block.get("type") in ("tool_result", "toolResult", "run")
-                for block in blocks
-            )
-            if has_prompt_text and not has_tool_result:
-                current = {"turn": len(turns) + 1, "total": 0, "assistants": 0}
-                turns.append(current)
-            continue
-        if message.get("role") != "assistant" or current is None:
-            continue
-        current["total"] += usage_total(message.get("usage") or {})
-        current["assistants"] += 1
-    return [
-        {"turn": turn["turn"], "total": turn["total"], "path": session_id,
-         "assistants": turn["assistants"]}
-        for turn in turns
-    ]
-
-def parse_native(harness: str, session_id: str) -> list[dict]:
-    if harness in ("pi", "omp"):
-        root = HOME / (".pi/agent/sessions" if harness == "pi" else ".omp/agent/sessions")
-        return parse_pi_like(session_id, root)
-    if harness == "codex":
-        return parse_codex(session_id)
-    if harness == "devin":
-        return parse_devin(session_id)
-    if harness == "claude":
-        return parse_claude(session_id)
-    if harness == "droid":
-        return parse_droid(session_id)
-    if harness == "amp":
-        return parse_amp(session_id)
-    raise SystemExit(f"native parser not implemented for {harness}")
-
-
 def parse_time(value: str | None):
     if not value:
         return None
@@ -271,7 +129,8 @@ def main() -> None:
     if from_time is None or to_time is None:
         raise SystemExit("invalid time window")
 
-    native = [] if args.skip_native else parse_native(args.harness, args.session_id)
+    parsers = {"devin": parse_devin, "pi": parse_pi}
+    native = [] if args.skip_native else parsers[args.harness](args.session_id)
     client = LangfuseV2()
     rows = client.observations(session_id=args.session_id, from_time=from_time, to_time=to_time)
     traces = group_traces(rows)

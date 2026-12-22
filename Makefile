@@ -10,9 +10,6 @@ py-compile:
 
 ts-check:
 	cd packages/typescript/pi && bun build index.ts --target bun --external @earendil-works/pi-coding-agent --external '@langfuse/*' --external '@opentelemetry/*' --outfile /tmp/connector-pi-check.js
-	cd packages/typescript/omp && bun build index.ts --target bun --external @earendil-works/pi-coding-agent --external '@langfuse/*' --external '@opentelemetry/*' --outfile /tmp/connector-omp-check.js
-	cd packages/typescript/amp && bun build langfuse.ts --target bun --external @ampcode/plugin --outfile /tmp/connector-amp-check.js
-	node --check packages/typescript/codex/plugins/tracing/dist/index.mjs
 
 test:
 	$(PYTHON) -m unittest discover -s tests -v

@@ -1,6 +1,8 @@
 # Unified coding-agent Langfuse contract
 
-Every completed user turn uses one Langfuse trace and one native session ID.
+For Devin and Pi, every completed user turn uses one Langfuse trace and the
+native session ID. The sum of generation token totals in that trace must match
+the native assistant usage for the turn (including cache reads and writes).
 
 Required trace tags:
 
