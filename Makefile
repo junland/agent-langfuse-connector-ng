@@ -6,16 +6,16 @@ REPO := $(CURDIR)
 
 check: py-compile test
 	npm run typecheck
-	$(UV) run --locked npm test
+	npm test
 
 py-compile:
-	$(PYTHON) -m compileall -q adapters packages tools tests
+	$(PYTHON) -m compileall -q src tools tests
 
 test:
 	$(PYTHON) -m unittest discover -s tests -v
 
 lint:
-	$(PYTHON) -m ruff check adapters packages tools tests
+	$(PYTHON) -m ruff check src tools tests
 
 plan:
 	$(PYTHON) tools/connector.py plan

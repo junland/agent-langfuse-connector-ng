@@ -24,27 +24,40 @@ BACKUP_ROOT = STATE_ROOT / "backups"
 STATE_PATH = STATE_ROOT / "install-state.json"
 RUN_ID = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
-PYTHON_PACKAGE = ROOT / "packages" / "python"
-DEVIN_SOURCE = ROOT / "adapters" / "devin"
-LIBRARY = PYTHON_PACKAGE / "agent_langfuse_connector"
-PI_SOURCE = ROOT / "adapters" / "pi" / "export_pi.py"
-PI_EXTENSION = ROOT / "adapters" / "pi" / "index.ts"
+PYTHON_SCRIPT = "export_devin.py"
+DEVIN_SOURCE = ROOT / "src" / "devin-adapter"
+PI_SOURCE = ROOT / "src" / "pi-adapter" / "index.ts"
 PI_TARGET = STATE_ROOT / "pi"
 
-EXCLUDED_PARTS = {".git", "node_modules", "__pycache__", ".DS_Store"}
+EXCLUDED_PARTS = {".git", "node_modules", "__pycache__", ".DS_Store", ".venv"}
 
 
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def unique_backup_path(base: Path) -> Path:
+    if not base.exists() and not base.is_symlink():
+        return base
+    counter = 1
+    while True:
+        candidate = base.with_name(f"{base.name}.{counter}")
+        if not candidate.exists() and not candidate.is_symlink():
+            return candidate
+        counter += 1
+
+
 def backup(path: Path, adapter: str) -> Path | None:
     if not path.exists() and not path.is_symlink():
         return None
-    destination = BACKUP_ROOT / adapter / RUN_ID / path.name
+    resolvedParent = path.parent.resolve(strict=False)
+    full = resolvedParent / path.name
+    home = HOME.resolve(strict=False)
+    relative = full.relative_to(home) if full.is_relative_to(home) else Path(*full.parts[1:])
+    destination = unique_backup_path(BACKUP_ROOT / adapter / RUN_ID / relative)
     destination.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
-        destination = destination.with_name(destination.name + ".symlink.txt")
+        destination = unique_backup_path(destination.with_name(destination.name + ".symlink.txt"))
         destination.write_text(os.readlink(path) + "\n", encoding="utf-8")
         return destination
     if path.is_dir():
@@ -57,7 +70,7 @@ def backup(path: Path, adapter: str) -> Path | None:
 def copy_file(source: Path, target: Path, adapter: str, dry_run: bool) -> bool:
     if not source.is_file():
         raise FileNotFoundError(f"missing source file: {source}")
-    if target.is_file() and digest(source) == digest(target):
+    if not target.is_symlink() and target.is_file() and digest(source) == digest(target):
         print(f"  unchanged  {target}")
         return False
     print(f"  {'would copy' if dry_run else 'copy':<10} {target}")
@@ -65,6 +78,10 @@ def copy_file(source: Path, target: Path, adapter: str, dry_run: bool) -> bool:
         return True
     if target.exists() or target.is_symlink():
         backup(target, adapter)
+        if target.is_symlink():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, target)
     return True
@@ -75,20 +92,11 @@ def copy_tree(source: Path, target: Path, adapter: str, dry_run: bool) -> int:
     for path in sorted(source.rglob("*")):
         if not path.is_file() or any(part in EXCLUDED_PARTS for part in path.parts):
             continue
+        if path.name.endswith(".test.ts"):
+            continue
         relative = path.relative_to(source)
         changed += int(copy_file(path, target / relative, adapter, dry_run))
     return changed
-
-
-def runtime_sources(adapter: str) -> list[Path]:
-    return [LIBRARY / name for name in ("__init__.py", "credentials.py", "otlp.py")] + sorted(
-        (LIBRARY / adapter).glob("*.py")
-    )
-
-
-def install_runtime(target: Path, adapter: str, dry_run: bool) -> None:
-    for source in runtime_sources(adapter):
-        copy_file(source, target / source.relative_to(PYTHON_PACKAGE), adapter, dry_run)
 
 
 def merge_devin_config(hook_path: Path, dry_run: bool) -> bool:
@@ -143,7 +151,6 @@ def install_devin(dry_run: bool) -> list[Path]:
     if shutil.which("devin"):
         plugin = STATE_ROOT / "plugins" / "langfuse-unified"
         copy_tree(DEVIN_SOURCE, plugin, "devin", dry_run)
-        install_runtime(plugin, "devin", dry_run)
         print(f"  {'would install' if dry_run else 'install':<11} Devin plugin {plugin}")
         if not dry_run:
             result = subprocess.run(
@@ -158,21 +165,18 @@ def install_devin(dry_run: bool) -> list[Path]:
         remove_devin_config_hook(dry_run)
         return [plugin, HOME / ".config" / "devin" / "config.json"]
 
-    # Fallback for hosts without the Devin plugin CLI: install the files and
+    # Fallback for hosts without the Devin plugin CLI: install the hook and
     # register the same Stop hook directly in config.json.
     target_root = HOME / ".config" / "devin" / "connector" / "hooks"
-    hook = target_root / "export_devin.py"
-    copy_file(DEVIN_SOURCE / "export_devin.py", hook, "devin", dry_run)
-    install_runtime(target_root, "devin", dry_run)
+    hook = target_root / PYTHON_SCRIPT
+    copy_file(DEVIN_SOURCE / PYTHON_SCRIPT, hook, "devin", dry_run)
     merge_devin_config(hook, dry_run)
-    return [hook, target_root / LIBRARY.name, HOME / ".config" / "devin" / "config.json"]
+    return [hook, HOME / ".config" / "devin" / "config.json"]
 
 
 def install_pi(dry_run: bool) -> list[Path]:
     copy_file(PI_SOURCE, PI_TARGET / PI_SOURCE.name, "pi", dry_run)
-    copy_file(PI_EXTENSION, PI_TARGET / PI_EXTENSION.name, "pi", dry_run)
-    install_runtime(PI_TARGET, "pi", dry_run)
-    return [PI_TARGET]
+    return [PI_TARGET / PI_SOURCE.name]
 
 
 INSTALLERS = {
@@ -197,8 +201,7 @@ def record_state(adapter: str, targets: list[Path]) -> None:
 def command_plan(_: argparse.Namespace) -> int:
     print(f"repository: {ROOT}")
     print(f"devin:\n  {DEVIN_SOURCE} -> Devin plugin store (or config Stop hook)")
-    print(f"pi:\n  {PI_SOURCE} -> {PI_TARGET / PI_SOURCE.name}")
-    print(f"  {PI_EXTENSION} -> {PI_TARGET / PI_EXTENSION.name} (opt-in)")
+    print(f"pi:\n  {PI_SOURCE} -> {PI_TARGET / PI_SOURCE.name} (opt-in extension + CLI)")
     return 0
 
 
@@ -246,22 +249,26 @@ def command_doctor(_: argparse.Namespace) -> int:
     checks.append(("devin plugin", devin_ok, devin_detail))
     checks.append(("devin manifest", devin_manifest.is_file(), "ok" if devin_manifest.is_file() else "missing"))
 
-    pi_sources = [(PI_SOURCE, PI_TARGET / PI_SOURCE.name),
-                  (PI_EXTENSION, PI_TARGET / PI_EXTENSION.name)]
-    pi_sources.extend((source, PI_TARGET / source.relative_to(PYTHON_PACKAGE))
-                      for source in runtime_sources("pi"))
-    for source, target in pi_sources:
-        ok = target.is_file() and digest(source) == digest(target)
-        checks.append((f"pi {target.relative_to(PI_TARGET)}", ok, "ok" if ok else "missing or different"))
+    pi_target = PI_TARGET / PI_SOURCE.name
+    pi_ok = (
+        PI_SOURCE.is_file()
+        and pi_target.is_file()
+        and not pi_target.is_symlink()
+        and digest(PI_SOURCE) == digest(pi_target)
+    )
+    checks.append((f"pi {PI_SOURCE.name}", pi_ok, "ok" if pi_ok else "missing or different"))
 
     for label, ok, detail in checks:
         print(f"{'PASS' if ok else 'FAIL':4} {label}: {detail}")
         failures += int(not ok)
 
     legacy_hits = []
-    for directory in ("packages", "adapters"):
-        for path in (ROOT / directory).rglob("*"):
-            if not path.is_file() or path.suffix not in {".py", ".ts"}:
+    for directory in ("src", "tools"):
+        root_dir = ROOT / directory
+        if not root_dir.is_dir():
+            continue
+        for path in root_dir.rglob("*"):
+            if not path.is_file() or path.suffix not in {".py", ".ts"} or path.name == "connector.py":
                 continue
             if any(part in EXCLUDED_PARTS for part in path.parts):
                 continue
@@ -273,13 +280,16 @@ def command_doctor(_: argparse.Namespace) -> int:
         print(f"FAIL legacy endpoint: {hit}")
         failures += 1
     if not legacy_hits:
-        print("PASS no legacy trace, session, or v1 observation endpoints in packages")
+        print("PASS no legacy trace, session, or v1 observation endpoints in src/tools")
 
-    if any("x-langfuse-ingestion-version" not in source.read_text(encoding="utf-8")
-           for source in (LIBRARY / "otlp.py", PI_EXTENSION)):
+    otlp_sources = (DEVIN_SOURCE / PYTHON_SCRIPT, PI_SOURCE)
+    if any(
+        not source.is_file() or "x-langfuse-ingestion-version" not in source.read_text(encoding="utf-8")
+        for source in otlp_sources
+    ):
         print("FAIL missing v4 header in OTLP transport")
         failures += 1
-    if not failures:
+    else:
         print("PASS v4 ingestion headers present")
     print(f"\n{failures} failure(s)")
     return 1 if failures else 0

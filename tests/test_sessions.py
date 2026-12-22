@@ -2,19 +2,22 @@ import json
 import sqlite3
 import sys
 import unittest
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages/python"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src" / "devin-adapter"))
+sys.path.insert(0, str(ROOT / "tools"))
 
-from agent_langfuse_connector.devin import session as devin
-from agent_langfuse_connector.pi import session as pi
-from agent_langfuse_connector.pi.traces import turn_spans
+import export_devin as devin
+import verify_agent_session as verifier
 
 
 class SavedSessionTests(unittest.TestCase):
-    def test_pi_latest_branch_tool_turn_and_incomplete_tail(self):
-        def record(key, parent, role, **message):
+    def test_verifier_reads_pi_latest_branch_and_incomplete_tail(self) -> None:
+        def record(key: str, parent: str | None, role: str, **message: object) -> dict:
             return {
                 "type": "message",
                 "id": key,
@@ -33,6 +36,7 @@ class SavedSessionTests(unittest.TestCase):
                 "assistant",
                 content=[{"type": "toolCall", "id": "a"}],
                 usage={"input": 3, "cacheRead": 7},
+                stopReason="toolUse",
             ),
             record("tool", "call", "toolResult", toolCallId="a", toolName="read"),
             record("answer", "tool", "assistant", usage={"totalTokens": 21}),
@@ -40,35 +44,29 @@ class SavedSessionTests(unittest.TestCase):
         ]
         with TemporaryDirectory() as directory:
             path = Path(directory) / "example.jsonl"
-            path.write_text("\n".join(map(json.dumps, records)))
-            header, entries = pi.read_session(path)
-        [(number, turn)] = pi.completed_turns(entries)
-        spans = turn_spans(header["id"], number, turn, {})
-        root, first, tool, last = spans
-        self.assertEqual(root["name"], "Pi - Turn 1")
-        self.assertEqual(tool["parentSpanId"], first["spanId"])
-        self.assertEqual(last["parentSpanId"], root["spanId"])
-        totals = [
-            json.loads(attr["value"]["stringValue"])["total"]
-            for span in spans
-            for attr in span["attributes"]
-            if attr["key"] == "langfuse.observation.usage_details"
-        ]
-        self.assertEqual(totals, [10, 21])
-        self.assertNotIn("private text", json.dumps(spans))
-        self.assertEqual(spans, turn_spans(header["id"], number, turn, {}))
+            path.write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
+            turns = verifier.read_pi_turns(path, "example")
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0]["turn"], 1)
+        self.assertEqual(turns[0]["total"], 31)
+        self.assertEqual(turns[0]["assistants"], 2)
 
-    def test_devin_uses_main_chain_and_includes_cached_tokens_once(self):
+    def test_devin_uses_main_chain_and_deduplicates_without_prompt_id(self) -> None:
         with TemporaryDirectory() as directory:
-            db = Path(directory) / "sessions.db"
+            base = Path(directory)
+            db = base / "sessions.db"
             connection = sqlite3.connect(db)
             connection.executescript("""
-                CREATE TABLE sessions (id TEXT, main_chain_id TEXT);
+                CREATE TABLE sessions (id TEXT, main_chain_id TEXT, model TEXT, agent_mode TEXT);
                 CREATE TABLE message_nodes (session_id TEXT, node_id TEXT, parent_node_id TEXT, chat_message TEXT);
-                INSERT INTO sessions VALUES ('s', 'answer');
+                INSERT INTO sessions VALUES ('s', 'answer', 'claude-opus-4-6-high', 'default');
             """)
             for key, parent, message in [
-                ("user", None, {"role": "user", "metadata": {"is_user_input": True}}),
+                (
+                    "user",
+                    None,
+                    {"role": "user", "message_id": "msg-1", "content": "hi", "metadata": {"is_user_input": True}},
+                ),
                 (
                     "discarded",
                     "user",
@@ -79,6 +77,7 @@ class SavedSessionTests(unittest.TestCase):
                     "user",
                     {
                         "role": "assistant",
+                        "content": "ok",
                         "metadata": {
                             "metrics": {
                                 "input_tokens": 2,
@@ -96,6 +95,44 @@ class SavedSessionTests(unittest.TestCase):
                 )
             connection.commit()
             connection.close()
+
             _, [turn] = devin.read_session(db, "s")
-        self.assertEqual(len(turn.assistants), 1)
-        self.assertEqual(devin.usage_details(turn.assistants)["total"], 17)
+            self.assertEqual(len(turn.assistants), 1)
+            self.assertEqual(devin.usage_details(turn.assistants)["total"], 17)
+            self.assertEqual(
+                devin.ns(datetime.fromisoformat("2026-01-01T00:00:02.123+00:00")),
+                "1767225602123000000",
+            )
+
+            emitted: list[str] = []
+            with patch.object(devin, "DB_PATH", db), \
+                    patch.object(devin, "DATA_DIR", base), \
+                    patch.object(devin, "STATE_PATH", base / "state.json"), \
+                    patch.object(devin, "LOG_PATH", base / "devin.log"), \
+                    patch.object(devin, "emit_turn", side_effect=lambda **kw: emitted.append(kw["turn_id"]) or "trace-1"):
+                devin.main({"session_id": "s"})
+                devin.main({"session_id": "s"})
+            self.assertEqual(emitted, ["msg-1"])
+
+    def test_verifier_exits_nonzero_on_mismatch(self) -> None:
+        fake_rows = [
+            {
+                "traceId": "t1",
+                "traceName": "Devin - Turn 1",
+                "sessionId": "s",
+                "type": "GENERATION",
+                "totalUsage": 99,
+                "metadata": {"turn_number": 1},
+            }
+        ]
+        with patch.object(verifier, "parse_devin", return_value=[{"turn": 1, "total": 17, "path": "db", "assistants": 1}]), \
+                patch.object(verifier, "credentials", return_value=("pk", "sk", "https://example.com")), \
+                patch.object(verifier.LangfuseV2, "observations", return_value=fake_rows), \
+                patch.object(sys, "argv", ["verify_agent_session.py", "--harness", "devin", "--session-id", "s"]):
+            with self.assertRaises(SystemExit) as ctx:
+                verifier.main()
+            self.assertEqual(ctx.exception.code, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

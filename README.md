@@ -15,7 +15,7 @@ records the installation state.
 python3 tools/connector.py plan
 python3 tools/connector.py install --all
 python3 tools/connector.py doctor
-python3 adapters/pi/export_pi.py /path/to/saved-session.jsonl --dry-run
+node src/pi-adapter/index.ts /path/to/saved-session.jsonl --dry-run
 python3 tools/connector.py verify --harness pi --session-id <session-id>
 ```
 
@@ -28,8 +28,8 @@ Previously installed adapters for other harnesses are left untouched.
 
 | Agent | Source | Installer target |
 | --- | --- | --- |
-| Devin | `adapters/devin/` | native `langfuse-unified` plugin, or a Stop hook in an existing Devin config if the CLI is unavailable |
-| Pi | `adapters/pi/` | opt-in extension and saved-session exporter under `~/.local/share/agent-langfuse-connector/pi/` |
+| Devin | `src/devin-adapter/` | native `langfuse-unified` plugin, or a Stop hook in an existing Devin config if the CLI is unavailable |
+| Pi | `src/pi-adapter/` | opt-in extension and saved-session CLI under `~/.local/share/agent-langfuse-connector/pi/index.ts` |
 
 The Pi TypeScript extension is **opt-in** and requires a Pi version supporting
 `agent_settled` (tested against the 1.11.0 API). To try it:
@@ -39,19 +39,19 @@ pi -e ~/.local/share/agent-langfuse-connector/pi/index.ts
 ```
 
 It exports completed turns from the active branch after the agent settles;
-existing turns are not automatically backfilled when a session starts. Failed
-exports are reported and retried on the next settled event in that session.
-Use the saved-session exporter to recover a failure after restarting Pi. The
-extension has offline conformance coverage but has not been live-verified.
+existing turns are not automatically backfilled when a session starts or when
+switching branches via `/tree`. Transient upload errors are reported and
+retried on the next settled event in that session; permanently malformed turns
+are skipped without blocking later turns.
 
-Alternatively, run the Python exporter on a JSONL file under
-`~/.pi/agent/sessions/`; omit `--dry-run` to send completed turns from the
-latest branch. Do not run both exporters for the same turns concurrently.
-Both use the same trace and span IDs, and send metadata, token usage, and tool
-names, not prompts, responses, or tool I/O. `--source-metadata` on the Python
-exporter includes the saved working directory's **current** Git state, not its
-state at session time. Disable any previous Pi extension to avoid duplicates;
-the installer does not remove it.
+Alternatively, run the same installed TypeScript file directly with Node.js 24
+on a JSONL file under `~/.pi/agent/sessions/`; omit `--dry-run` to send
+completed turns from the latest branch. Do not run both live and manual export
+for the same turns concurrently. Both use the same trace and span IDs, and send
+metadata, token usage, and tool names, not prompts, responses, or tool I/O.
+`--source-metadata` on the CLI includes the saved working directory's
+**current** Git state, not its state at session time. Disable any previous Pi
+extension to avoid duplicates; the installer does not remove it.
 
 ## Documentation
 
@@ -62,18 +62,12 @@ the installer does not remove it.
 ## Layout
 
 ```text
-adapters/devin/               native plugin manifest and Python Stop hook
-adapters/pi/                  TypeScript extension and saved-session entry point
+src/devin-adapter/            native plugin manifest and self-contained Python Stop hook
+src/pi-adapter/               TypeScript extension, saved-session CLI, and conformance tests
 spec/                         contract, shared conformance fixtures, verification
 spec/history/                 earlier audit and implementation specifications
-packages/python/agent_langfuse_connector/
-  devin/                      SQLite main-chain reader, native usage, and trace builder
-  pi/                         JSONL branch reader, usage, Git metadata, traces, and CLI
-  credentials.py              per-harness credential lookup
-  otlp.py                     shared span encoding and v4 transport
-  observations.py             v2 read client and trace summaries
-tools/                        installer, doctor, and session verifier
-tests/                        repository and adapter conformance checks
+tools/                        installer, doctor, and v2 session verifier
+tests/                        repository, installer, Devin, and verifier checks
 ```
 
 ## Langfuse API
