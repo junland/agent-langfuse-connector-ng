@@ -5,9 +5,9 @@
 Local Langfuse connectors for the Devin and Pi agent harnesses.
 
 The repository keeps the host-specific adapters in one place, with shared
-semantics documented in `spec/` and enforced by the v2 verifier and static
-checks. `tools/connector.py` installs the sources into each host's active
-location, takes a backup, and records the installation state.
+semantics documented in `spec/` and enforced by conformance tests and the v2
+verifier. `tools/connector.py` installs adapter sources, takes a backup, and
+records the installation state.
 
 ## Quick start
 
@@ -15,7 +15,7 @@ location, takes a backup, and records the installation state.
 python3 tools/connector.py plan
 python3 tools/connector.py install --all
 python3 tools/connector.py doctor
-python3 packages/python/export_pi.py /path/to/saved-session.jsonl --dry-run
+python3 adapters/pi/export_pi.py /path/to/saved-session.jsonl --dry-run
 python3 tools/connector.py verify --harness pi --session-id <session-id>
 ```
 
@@ -28,17 +28,30 @@ Previously installed adapters for other harnesses are left untouched.
 
 | Agent | Source | Installer target |
 | --- | --- | --- |
-| Devin | `packages/python/hooks/devin` | native `langfuse-unified` plugin, or a Stop hook in an existing Devin config if the CLI is unavailable |
-| Pi | `packages/python/export_pi.py` | `~/.local/share/agent-langfuse-connector/pi/export_pi.py` |
+| Devin | `adapters/devin/` | native `langfuse-unified` plugin, or a Stop hook in an existing Devin config if the CLI is unavailable |
+| Pi | `adapters/pi/` | opt-in extension and saved-session exporter under `~/.local/share/agent-langfuse-connector/pi/` |
 
-Pi export is explicit, not a live extension. Run the exporter on a JSONL file
-under `~/.pi/agent/sessions/`; omit `--dry-run` to send completed turns from
-the latest branch. Re-exporting uses the same trace and span IDs. It sends
-metadata, token usage, and tool names, not prompts, responses, or tool I/O.
-`--source-metadata` includes the saved working directory's **current** Git
-state, not its state at session time. Live-only events and slash commands are
-not available. Disable the previous Pi extension before exporting to avoid
-duplicate traces; the installer does not remove it.
+The Pi TypeScript extension is **opt-in** and requires a Pi version supporting
+`agent_settled` (tested against the 1.11.0 API). To try it:
+
+```sh
+pi -e ~/.local/share/agent-langfuse-connector/pi/index.ts
+```
+
+It exports completed turns from the active branch after the agent settles;
+existing turns are not automatically backfilled when a session starts. Failed
+exports are reported and retried on the next settled event in that session.
+Use the saved-session exporter to recover a failure after restarting Pi. The
+extension has offline conformance coverage but has not been live-verified.
+
+Alternatively, run the Python exporter on a JSONL file under
+`~/.pi/agent/sessions/`; omit `--dry-run` to send completed turns from the
+latest branch. Do not run both exporters for the same turns concurrently.
+Both use the same trace and span IDs, and send metadata, token usage, and tool
+names, not prompts, responses, or tool I/O. `--source-metadata` on the Python
+exporter includes the saved working directory's **current** Git state, not its
+state at session time. Disable any previous Pi extension to avoid duplicates;
+the installer does not remove it.
 
 ## Documentation
 
@@ -49,10 +62,10 @@ duplicate traces; the installer does not remove it.
 ## Layout
 
 ```text
-spec/                         current contract and verification records
+adapters/devin/               native plugin manifest and Python Stop hook
+adapters/pi/                  TypeScript extension and saved-session entry point
+spec/                         contract, shared conformance fixtures, verification
 spec/history/                 earlier audit and implementation specifications
-packages/python/hooks/devin/  native plugin manifest, Stop hook, and state handling
-packages/python/export_pi.py  standalone Pi exporter entry point
 packages/python/agent_langfuse_connector/
   devin/                      SQLite main-chain reader, native usage, and trace builder
   pi/                         JSONL branch reader, usage, Git metadata, traces, and CLI
@@ -78,11 +91,14 @@ not read credentials or contact Langfuse.
 ## Checks
 
 ```sh
+uv sync --locked
+npm ci
 make check
 make install
 make doctor
 ```
 
-The active integrations are the source of truth for behavior; the connectors
-are only considered installed when `doctor` passes against the repository
-sources.
+Development checks use uv with Python 3.11+ and require Node.js 24. The
+installed adapters still use the host's Python and Pi runtimes; uv is not
+required to run them. `doctor` checks installed files and registration; it
+does not enable the Pi extension or prove live Langfuse ingestion.

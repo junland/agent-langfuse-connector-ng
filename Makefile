@@ -1,18 +1,21 @@
-PYTHON ?= python3
+UV ?= uv
+PYTHON := $(UV) run --locked python
 REPO := $(CURDIR)
 
 .PHONY: check py-compile test lint install doctor plan verify clean
 
 check: py-compile test
+	npm run typecheck
+	$(UV) run --locked npm test
 
 py-compile:
-	find packages tools tests -name '*.py' -not -path '*/__pycache__/*' -print0 | xargs -0 -n1 $(PYTHON) -m py_compile
+	$(PYTHON) -m compileall -q adapters packages tools tests
 
 test:
 	$(PYTHON) -m unittest discover -s tests -v
 
 lint:
-	$(PYTHON) -m ruff check packages tools tests
+	$(PYTHON) -m ruff check adapters packages tools tests
 
 plan:
 	$(PYTHON) tools/connector.py plan

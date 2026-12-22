@@ -25,9 +25,10 @@ STATE_PATH = STATE_ROOT / "install-state.json"
 RUN_ID = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 PYTHON_PACKAGE = ROOT / "packages" / "python"
-DEVIN_SOURCE = PYTHON_PACKAGE / "hooks" / "devin"
+DEVIN_SOURCE = ROOT / "adapters" / "devin"
 LIBRARY = PYTHON_PACKAGE / "agent_langfuse_connector"
-PI_SOURCE = PYTHON_PACKAGE / "export_pi.py"
+PI_SOURCE = ROOT / "adapters" / "pi" / "export_pi.py"
+PI_EXTENSION = ROOT / "adapters" / "pi" / "index.ts"
 PI_TARGET = STATE_ROOT / "pi"
 
 EXCLUDED_PARTS = {".git", "node_modules", "__pycache__", ".DS_Store"}
@@ -169,6 +170,7 @@ def install_devin(dry_run: bool) -> list[Path]:
 
 def install_pi(dry_run: bool) -> list[Path]:
     copy_file(PI_SOURCE, PI_TARGET / PI_SOURCE.name, "pi", dry_run)
+    copy_file(PI_EXTENSION, PI_TARGET / PI_EXTENSION.name, "pi", dry_run)
     install_runtime(PI_TARGET, "pi", dry_run)
     return [PI_TARGET]
 
@@ -196,6 +198,7 @@ def command_plan(_: argparse.Namespace) -> int:
     print(f"repository: {ROOT}")
     print(f"devin:\n  {DEVIN_SOURCE} -> Devin plugin store (or config Stop hook)")
     print(f"pi:\n  {PI_SOURCE} -> {PI_TARGET / PI_SOURCE.name}")
+    print(f"  {PI_EXTENSION} -> {PI_TARGET / PI_EXTENSION.name} (opt-in)")
     return 0
 
 
@@ -243,30 +246,37 @@ def command_doctor(_: argparse.Namespace) -> int:
     checks.append(("devin plugin", devin_ok, devin_detail))
     checks.append(("devin manifest", devin_manifest.is_file(), "ok" if devin_manifest.is_file() else "missing"))
 
-    for source in (PI_SOURCE, *runtime_sources("pi")):
-        target = PI_TARGET / source.relative_to(PYTHON_PACKAGE)
+    pi_sources = [(PI_SOURCE, PI_TARGET / PI_SOURCE.name),
+                  (PI_EXTENSION, PI_TARGET / PI_EXTENSION.name)]
+    pi_sources.extend((source, PI_TARGET / source.relative_to(PYTHON_PACKAGE))
+                      for source in runtime_sources("pi"))
+    for source, target in pi_sources:
         ok = target.is_file() and digest(source) == digest(target)
-        checks.append((f"pi {source.relative_to(PYTHON_PACKAGE)}", ok, "ok" if ok else "missing or different"))
+        checks.append((f"pi {target.relative_to(PI_TARGET)}", ok, "ok" if ok else "missing or different"))
 
     for label, ok, detail in checks:
         print(f"{'PASS' if ok else 'FAIL':4} {label}: {detail}")
         failures += int(not ok)
 
     legacy_hits = []
-    for path in ROOT.glob("packages/**/*.py"):
-        if any(part in EXCLUDED_PARTS for part in path.parts):
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        for marker in ("/api/public/traces", "/api/public/sessions", "/api/public/observations"):
-            if marker in text:
-                legacy_hits.append(f"{path.relative_to(ROOT)}: {marker}")
+    for directory in ("packages", "adapters"):
+        for path in (ROOT / directory).rglob("*"):
+            if not path.is_file() or path.suffix not in {".py", ".ts"}:
+                continue
+            if any(part in EXCLUDED_PARTS for part in path.parts):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for marker in ("/api/public/traces", "/api/public/sessions", "/api/public/observations"):
+                if marker in text:
+                    legacy_hits.append(f"{path.relative_to(ROOT)}: {marker}")
     for hit in legacy_hits:
         print(f"FAIL legacy endpoint: {hit}")
         failures += 1
     if not legacy_hits:
         print("PASS no legacy trace, session, or v1 observation endpoints in packages")
 
-    if "x-langfuse-ingestion-version" not in (LIBRARY / "otlp.py").read_text(encoding="utf-8"):
+    if any("x-langfuse-ingestion-version" not in source.read_text(encoding="utf-8")
+           for source in (LIBRARY / "otlp.py", PI_EXTENSION)):
         print("FAIL missing v4 header in OTLP transport")
         failures += 1
     if not failures:

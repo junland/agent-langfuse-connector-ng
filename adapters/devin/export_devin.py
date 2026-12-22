@@ -1,4 +1,4 @@
-"""Export the exact completed Devin CLI turn selected by its Stop hook."""
+"""Export the completed Devin CLI turn selected by its Stop hook."""
 
 from __future__ import annotations
 
