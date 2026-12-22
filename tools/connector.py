@@ -25,17 +25,10 @@ STATE_PATH = STATE_ROOT / "install-state.json"
 RUN_ID = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
 PYTHON_PACKAGE = ROOT / "packages" / "python"
-DROID_SOURCE = PYTHON_PACKAGE / "hooks" / "droid"
 DEVIN_SOURCE = PYTHON_PACKAGE / "hooks" / "devin"
-CLAUDE_SOURCE = PYTHON_PACKAGE / "hooks" / "claude"
 COMMON_SOURCE = PYTHON_PACKAGE / "agent_langfuse_connector" / "common.py"
-AMP_SOURCE = ROOT / "packages" / "typescript" / "amp" / "langfuse.ts"
-CODEX_SOURCE = ROOT / "packages" / "typescript" / "codex" / "plugins" / "tracing"
 PI_SOURCE = ROOT / "packages" / "typescript" / "pi"
-OMP_SOURCE = ROOT / "packages" / "typescript" / "omp"
-OMP_STAGE = HOME / ".omp" / "plugins" / "agent-langfuse-connector" / "omp"
 
-ADAPTERS = ("claude", "droid", "devin", "amp", "codex", "pi", "omp")
 EXCLUDED_PARTS = {".git", "node_modules", "__pycache__", ".DS_Store"}
 
 
@@ -85,27 +78,6 @@ def copy_tree(source: Path, target: Path, adapter: str, dry_run: bool) -> int:
     return changed
 
 
-def replace_symlink(source: Path, target: Path, adapter: str, dry_run: bool) -> bool:
-    source = source.resolve()
-    if target.is_symlink() and os.path.realpath(target) == os.path.realpath(source):
-        print(f"  unchanged  {target} -> {source}")
-        return False
-    print(f"  {'would link' if dry_run else 'link':<10} {target} -> {source}")
-    if dry_run:
-        return True
-    if target.is_dir() and not target.is_symlink():
-        destination = BACKUP_ROOT / adapter / RUN_ID / target.name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(target), str(destination))
-    else:
-        if target.exists() or target.is_symlink():
-            backup(target, adapter)
-            target.unlink()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    os.symlink(source, target)
-    return True
-
-
 def merge_devin_config(hook_path: Path, dry_run: bool) -> bool:
     config_path = HOME / ".config" / "devin" / "config.json"
     if not config_path.is_file():
@@ -128,46 +100,6 @@ def merge_devin_config(hook_path: Path, dry_run: bool) -> bool:
     })
     config_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return True
-
-
-def droid_targets() -> list[Path]:
-    targets = [HOME / ".factory" / "local-langfuse-marketplace" / "factory-langfuse"]
-    cache = HOME / ".factory" / "plugins" / "cache"
-    for candidate in sorted(cache.glob("local-langfuse-marketplace-*/factory-langfuse-*/*")):
-        if candidate.is_dir():
-            targets.append(candidate)
-    return targets
-
-
-def codex_target() -> Path | None:
-    root = HOME / ".codex" / "plugins" / "cache" / "personal-langfuse" / "tracing-normalized"
-    candidates = sorted((path for path in root.glob("*") if path.is_dir()), key=lambda path: path.name)
-    return candidates[-1] if candidates else None
-
-
-def install_claude(dry_run: bool) -> list[Path]:
-    target = HOME / ".claude" / "hooks" / "langfuse_hook.py"
-    copy_file(CLAUDE_SOURCE / "langfuse_hook.py", target, "claude", dry_run)
-    return [target]
-
-
-def install_droid(dry_run: bool) -> list[Path]:
-    paths: list[Path] = []
-    mappings = (
-        ("langfuse_hook.py", "hooks/langfuse_hook.py"),
-        ("hooks.json", "hooks/hooks.json"),
-        ("run.sh", "hooks/run.sh"),
-        ("plugin.json", ".factory-plugin/plugin.json"),
-    )
-    for target_root in droid_targets():
-        if not target_root.exists():
-            print(f"  skipped    Droid target not found: {target_root}")
-            continue
-        for source_name, relative in mappings:
-            target = target_root / relative
-            copy_file(DROID_SOURCE / source_name, target, "droid", dry_run)
-            paths.append(target)
-    return paths
 
 
 def remove_devin_config_hook(dry_run: bool) -> bool:
@@ -221,29 +153,6 @@ def install_devin(dry_run: bool) -> list[Path]:
     return [hook, common, HOME / ".config" / "devin" / "config.json"]
 
 
-def install_amp(dry_run: bool) -> list[Path]:
-    target = HOME / ".cache" / "amp" / "repositories" / "ampcode.com-user-plugins" / "langfuse.ts"
-    copy_file(AMP_SOURCE, target, "amp", dry_run)
-    return [target]
-
-
-def install_codex(dry_run: bool) -> list[Path]:
-    target_root = codex_target()
-    if target_root is None:
-        print("  skipped    Codex plugin target not found")
-        return []
-    paths: list[Path] = []
-    for source_name, relative in (
-        ("dist/index.mjs", "dist/index.mjs"),
-        ("hooks/hooks.json", "hooks/hooks.json"),
-        (".codex-plugin/plugin.json", ".codex-plugin/plugin.json"),
-    ):
-        target = target_root / relative
-        copy_file(CODEX_SOURCE / source_name, target, "codex", dry_run)
-        paths.append(target)
-    return paths
-
-
 def install_pi(dry_run: bool) -> list[Path]:
     target_root = HOME / ".pi" / "agent" / "npm" / "node_modules" / "pi-langfuse"
     if not target_root.exists():
@@ -253,32 +162,9 @@ def install_pi(dry_run: bool) -> list[Path]:
     return [target_root]
 
 
-def install_omp(dry_run: bool) -> list[Path]:
-    target = HOME / ".omp" / "plugins" / "node_modules" / "pi-langfuse"
-    if not target.parent.exists():
-        print(f"  skipped    OMP package parent not found: {target.parent}")
-        return []
-    print(f"  {'would stage' if dry_run else 'stage':<18} {OMP_STAGE}")
-    if not dry_run:
-        if OMP_STAGE.is_symlink():
-            OMP_STAGE.unlink()
-        OMP_STAGE.mkdir(parents=True, exist_ok=True)
-    copy_tree(OMP_SOURCE, OMP_STAGE, "omp", dry_run)
-    # OMP must see a linked plugin so its lockfile loader starts it. The stage
-    # sits under ~/.omp/plugins so Node resolves dependencies from the host's
-    # existing node_modules tree.
-    replace_symlink(OMP_STAGE, target, "omp", dry_run)
-    return [OMP_STAGE, target]
-
-
 INSTALLERS = {
-    "claude": install_claude,
-    "droid": install_droid,
     "devin": install_devin,
-    "amp": install_amp,
-    "codex": install_codex,
     "pi": install_pi,
-    "omp": install_omp,
 }
 
 
@@ -297,30 +183,13 @@ def record_state(adapter: str, targets: list[Path]) -> None:
 
 def command_plan(_: argparse.Namespace) -> int:
     print(f"repository: {ROOT}")
-    for name in ADAPTERS:
-        print(f"{name}:")
-        if name == "claude":
-            print(f"  {CLAUDE_SOURCE / 'langfuse_hook.py'} -> {HOME / '.claude/hooks/langfuse_hook.py'}")
-        elif name == "droid":
-            for target in droid_targets():
-                print(f"  {DROID_SOURCE} -> {target}")
-        elif name == "devin":
-            print(f"  {DEVIN_SOURCE} -> Devin plugin store (native plugin install)")
-        elif name == "amp":
-            print(f"  {AMP_SOURCE} -> {HOME / '.cache/amp/repositories/ampcode.com-user-plugins/langfuse.ts'}")
-        elif name == "codex":
-            print(f"  {CODEX_SOURCE} -> {codex_target() or '<not installed>'}")
-        elif name == "pi":
-            print(f"  {PI_SOURCE} -> {HOME / '.pi/agent/npm/node_modules/pi-langfuse'}")
-        elif name == "omp":
-            print(f"  {OMP_SOURCE} -> {OMP_STAGE} -> {HOME / '.omp/plugins/node_modules/pi-langfuse'} (symlink)")
+    print(f"devin:\n  {DEVIN_SOURCE} -> Devin plugin store (or config Stop hook)")
+    print(f"pi:\n  {PI_SOURCE} -> {HOME / '.pi/agent/npm/node_modules/pi-langfuse'}")
     return 0
 
 
 def command_install(args: argparse.Namespace) -> int:
-    selected = args.only or list(ADAPTERS)
-    if args.all:
-        selected = list(ADAPTERS)
+    selected = INSTALLERS if args.all or not args.only else args.only
     print(f"install run: {RUN_ID}{' (dry run)' if args.dry_run else ''}")
     failures = 0
     for name in selected:
@@ -339,33 +208,9 @@ def command_install(args: argparse.Namespace) -> int:
     return 0
 
 
-def check_file(source: Path, target: Path) -> tuple[bool, str]:
-    if not target.is_file():
-        return False, "missing"
-    if digest(source) != digest(target):
-        return False, "different content"
-    return True, "ok"
-
-
 def command_doctor(_: argparse.Namespace) -> int:
     failures = 0
     checks: list[tuple[str, bool, str]] = []
-
-    checks.append(("claude hook", *check_file(
-        CLAUDE_SOURCE / "langfuse_hook.py",
-        HOME / ".claude/hooks/langfuse_hook.py",
-    )))
-
-    for target_root in droid_targets():
-        for source_name, relative in (
-            ("langfuse_hook.py", "hooks/langfuse_hook.py"),
-            ("hooks.json", "hooks/hooks.json"),
-            ("run.sh", "hooks/run.sh"),
-            ("plugin.json", ".factory-plugin/plugin.json"),
-        ):
-            checks.append((f"droid {target_root.name}/{relative}", *check_file(
-                DROID_SOURCE / source_name, target_root / relative,
-            )))
 
     devin_manifest = DEVIN_SOURCE / ".devin-plugin" / "plugin.json"
     devin_config = HOME / ".config/devin/config.json"
@@ -387,37 +232,11 @@ def command_doctor(_: argparse.Namespace) -> int:
     checks.append(("devin plugin", devin_ok, devin_detail))
     checks.append(("devin manifest", devin_manifest.is_file(), "ok" if devin_manifest.is_file() else "missing"))
 
-    checks.append(("amp plugin", *check_file(
-        AMP_SOURCE,
-        HOME / ".cache/amp/repositories/ampcode.com-user-plugins/langfuse.ts",
-    )))
-
-    codex = codex_target()
-    if codex:
-        for source_name, relative in (
-            ("dist/index.mjs", "dist/index.mjs"),
-            ("hooks/hooks.json", "hooks/hooks.json"),
-            (".codex-plugin/plugin.json", ".codex-plugin/plugin.json"),
-        ):
-            checks.append((f"codex {relative}", *check_file(CODEX_SOURCE / source_name, codex / relative)))
-    else:
-        checks.append(("codex plugin", False, "not installed"))
-
     pi_target = HOME / ".pi" / "agent" / "npm" / "node_modules" / "pi-langfuse"
     pi_ok = (pi_target / "src" / "langfuse.ts").is_file() and (
         (pi_target / "src" / "langfuse.ts").read_bytes() == (PI_SOURCE / "src" / "langfuse.ts").read_bytes()
     )
     checks.append(("pi package", pi_ok, "ok" if pi_ok else "missing or different"))
-
-    omp_target = HOME / ".omp" / "plugins" / "node_modules" / "pi-langfuse"
-    omp_stage = OMP_STAGE / "src" / "langfuse.ts"
-    omp_ok = (
-        omp_target.is_symlink()
-        and os.path.realpath(omp_target) == os.path.realpath(OMP_STAGE)
-        and omp_stage.is_file()
-        and omp_stage.read_bytes() == (OMP_SOURCE / "src" / "langfuse.ts").read_bytes()
-    )
-    checks.append(("omp package", omp_ok, "ok" if omp_ok else "missing or different"))
 
     for label, ok, detail in checks:
         print(f"{'PASS' if ok else 'FAIL':4} {label}: {detail}")
@@ -437,7 +256,7 @@ def command_doctor(_: argparse.Namespace) -> int:
     if not legacy_hits:
         print("PASS no legacy trace, session, or v1 observation endpoints in packages")
 
-    for path in (AMP_SOURCE, PI_SOURCE / "src/langfuse.ts", OMP_SOURCE / "src/langfuse.ts", COMMON_SOURCE):
+    for path in (PI_SOURCE / "src/langfuse.ts", COMMON_SOURCE):
         if "x-langfuse-ingestion-version" not in path.read_text(encoding="utf-8", errors="replace"):
             print(f"FAIL missing v4 header in {path.relative_to(ROOT)}")
             failures += 1
@@ -471,7 +290,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     install = subparsers.add_parser("install", help="install one or more adapters")
     install.add_argument("--all", action="store_true", help="install every adapter")
-    install.add_argument("--only", nargs="+", choices=ADAPTERS, help="install selected adapters")
+    install.add_argument("--only", nargs="+", choices=INSTALLERS, help="install selected adapters")
     install.add_argument("--dry-run", action="store_true", help="show changes without writing")
     install.set_defaults(func=command_install)
 
@@ -479,7 +298,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.set_defaults(func=command_doctor)
 
     verify = subparsers.add_parser("verify", help="run the Langfuse v2 session verifier")
-    verify.add_argument("--harness", choices=ADAPTERS)
+    verify.add_argument("--harness", choices=INSTALLERS)
     verify.add_argument("--session-id")
     verify.add_argument("--from", dest="from_time")
     verify.add_argument("--to", dest="to_time")
