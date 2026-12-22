@@ -9,5 +9,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["adapters/pi/*.ts"]
+  "include": ["src/pi-adapter/*.ts"]
 }
